@@ -2,7 +2,6 @@ package com.example.volumetrackskip
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -18,7 +17,8 @@ import org.lsposed.hiddenapibypass.HiddenApiBypass
 
 class MainActivity : Activity() {
 
-    private val PERMISSION = "android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER"
+    private val PERMISSION_VOL = "android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER"
+    private val PERMISSION_MEDIA = "android.permission.MEDIA_CONTENT_CONTROL"
 
     @SuppressLint("BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -38,9 +38,9 @@ class MainActivity : Activity() {
             setPadding(0, 0, 0, 32)
         }
         val batteryButton = Button(this).apply { text = "1. Allow Unrestricted Battery" }
-        val notifListenerButton = Button(this).apply { text = "2. Allow Direct MediaSession Control (Optional)" }
-        val startButton = Button(this).apply { text = "3. Start / Restart Volume Skip v4.0" }
-        val refreshButton = Button(this).apply { text = "Re-check Status & Last Key Event" }
+        val notifListenerButton = Button(this).apply { text = "2. Enable Notification Listener (For Screen-Off)" }
+        val startButton = Button(this).apply { text = "3. Start / Restart Volume Skip v5.0" }
+        val refreshButton = Button(this).apply { text = "Refresh Diagnostics & Event Log" }
 
         layout.addView(statusText)
         layout.addView(batteryButton)
@@ -55,25 +55,22 @@ class MainActivity : Activity() {
         }
 
         fun updateStatus() {
-            val granted = checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
+            val volGranted = checkSelfPermission(PERMISSION_VOL) == PackageManager.PERMISSION_GRANTED
+            val mediaGranted = checkSelfPermission(PERMISSION_MEDIA) == PackageManager.PERMISSION_GRANTED
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             val ignoringBattery = pm.isIgnoringBatteryOptimizations(packageName)
             val notifGranted = isNotificationServiceEnabled()
 
             val prefs = getSharedPreferences("vol_skip_prefs", Context.MODE_PRIVATE)
-            val lastLog = prefs.getString("last_event", "No volume press detected yet.")
+            val lastLog = prefs.getString("last_event", "No event recorded yet.")
 
-            val adbStatus = if (granted) "GRANTED" else "MISSING (Run ADB command)"
-            val batStatus = if (ignoringBattery) "Unrestricted" else "Restricted (Tap Button 1)"
-            val mediaStatus = if (notifGranted) "Direct MediaController Active" else "Fallback AudioManager (Tap Button 2 for Direct Control)"
-
-            statusText.text = "v4.0 Diagnostics:\n" +
-                "• ADB Listener Permission: $adbStatus\n" +
-                "• Battery Mode: $batStatus\n" +
-                "• Control Mode: $mediaStatus\n\n" +
+            statusText.text = "v5.0 Diagnostics:\n" +
+                "• Volume Listener Permission: ${if (volGranted) "GRANTED" else "MISSING"}\n" +
+                "• Media Control Permission: ${if (mediaGranted || notifGranted) "READY" else "Tap Button 2"}\n" +
+                "• Battery Mode: ${if (ignoringBattery) "Unrestricted" else "Restricted (Tap Button 1)"}\n\n" +
                 "Last Event Log:\n$lastLog"
 
-            startButton.isEnabled = granted
+            startButton.isEnabled = volGranted
         }
 
         batteryButton.setOnClickListener {

@@ -1,3 +1,9 @@
-# VolumeTrackSkip v4.0 (Screen-Off Direct MediaController & GC Fix)
+# VolumeTrackSkip v5.0 (True AOSP Instant Long-Press Fix)
 
-Fixes the issue where holding the volume button while the screen is off swallows the volume change without skipping the track.
+Skip music tracks on Android by long-pressing Volume Up (Next) and Volume Down (Previous) with the screen off or locked — **zero Accessibility Services required**.
+
+## Setup Commands (ADB / Shizuku)
+```bash
+adb shell pm grant com.example.volumetrackskip android.permission.SET_VOLUME_KEY_LONG_PRESS_LISTENER
+adb shell pm grant com.example.volumetrackskip android.permission.MEDIA_CONTENT_CONTROL
+```
