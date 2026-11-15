@@ -2,6 +2,7 @@ package com.example.volumetrackskip
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -33,37 +34,46 @@ class MainActivity : Activity() {
         }
 
         val statusText = TextView(this).apply {
-            textSize = 15f
+            textSize = 14f
             setPadding(0, 0, 0, 32)
         }
-        val batteryButton = Button(this).apply { text = "1. Allow Screen-Off Wake (Unrestricted Battery)" }
-        val startButton = Button(this).apply { text = "2. Start / Restart Volume Skip v3.0" }
-        val refreshButton = Button(this).apply { text = "Re-check Status" }
+        val batteryButton = Button(this).apply { text = "1. Allow Unrestricted Battery" }
+        val notifListenerButton = Button(this).apply { text = "2. Allow Direct MediaSession Control (Optional)" }
+        val startButton = Button(this).apply { text = "3. Start / Restart Volume Skip v4.0" }
+        val refreshButton = Button(this).apply { text = "Re-check Status & Last Key Event" }
 
         layout.addView(statusText)
         layout.addView(batteryButton)
+        layout.addView(notifListenerButton)
         layout.addView(startButton)
         layout.addView(refreshButton)
         setContentView(layout)
+
+        fun isNotificationServiceEnabled(): Boolean {
+            val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
+            return flat != null && flat.contains(packageName)
+        }
 
         fun updateStatus() {
             val granted = checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             val ignoringBattery = pm.isIgnoringBatteryOptimizations(packageName)
+            val notifGranted = isNotificationServiceEnabled()
 
-            if (granted) {
-                val batteryMsg = if (ignoringBattery) {
-                    "Battery: Unrestricted (Screen-Off Ready)"
-                } else {
-                    "Battery: Restricted (Tap Button 1 so Screen-Off works!)"
-                }
-                statusText.text = "ADB Permission Granted!\n$batteryMsg\n\nTap 'Start / Restart Volume Skip v3.0' below."
-                startButton.isEnabled = true
-            } else {
-                statusText.text = "Missing ADB Permission.\n\nRun this command once via ADB or Shizuku:\n\n" +
-                    "adb shell pm grant com.example.volumetrackskip $PERMISSION"
-                startButton.isEnabled = false
-            }
+            val prefs = getSharedPreferences("vol_skip_prefs", Context.MODE_PRIVATE)
+            val lastLog = prefs.getString("last_event", "No volume press detected yet.")
+
+            val adbStatus = if (granted) "GRANTED" else "MISSING (Run ADB command)"
+            val batStatus = if (ignoringBattery) "Unrestricted" else "Restricted (Tap Button 1)"
+            val mediaStatus = if (notifGranted) "Direct MediaController Active" else "Fallback AudioManager (Tap Button 2 for Direct Control)"
+
+            statusText.text = "v4.0 Diagnostics:\n" +
+                "• ADB Listener Permission: $adbStatus\n" +
+                "• Battery Mode: $batStatus\n" +
+                "• Control Mode: $mediaStatus\n\n" +
+                "Last Event Log:\n$lastLog"
+
+            startButton.isEnabled = granted
         }
 
         batteryButton.setOnClickListener {
@@ -73,15 +83,18 @@ class MainActivity : Activity() {
             startActivity(intent)
         }
 
+        notifListenerButton.setOnClickListener {
+            startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+        }
+
         startButton.setOnClickListener {
             val serviceIntent = Intent(this, VolumeSkipService::class.java)
-            stopService(serviceIntent)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
-            statusText.text = "Service v3.0 (Screen-Off Lock Fix) is running!\n\nPlay music, lock your screen, and hold Volume Up or Volume Down."
+            updateStatus()
         }
 
         refreshButton.setOnClickListener {

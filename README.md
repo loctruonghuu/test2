@@ -1,3 +1,3 @@
-# VolumeTrackSkip v3.0 (Screen-Off & Lockscreen Fix)
+# VolumeTrackSkip v4.0 (Screen-Off Direct MediaController & GC Fix)
 
-Skip music tracks on Android by long-pressing Volume Up (Next) and Volume Down (Previous) when the screen is off or locked — **zero Accessibility Services required**.
+Fixes the issue where holding the volume button while the screen is off swallows the volume change without skipping the track.
