@@ -36,8 +36,8 @@ class MainActivity : Activity() {
             textSize = 15f
             setPadding(0, 0, 0, 32)
         }
-        val batteryButton = Button(this).apply { text = "1. Allow Pocket / Face-Down Wake (Battery)" }
-        val startButton = Button(this).apply { text = "2. Start Volume Skip Service" }
+        val batteryButton = Button(this).apply { text = "1. Allow Screen-Off Wake (Unrestricted Battery)" }
+        val startButton = Button(this).apply { text = "2. Start / Restart Volume Skip v3.0" }
         val refreshButton = Button(this).apply { text = "Re-check Status" }
 
         layout.addView(statusText)
@@ -53,11 +53,11 @@ class MainActivity : Activity() {
 
             if (granted) {
                 val batteryMsg = if (ignoringBattery) {
-                    "Battery Optimization: Unrestricted (Pocket Mode Ready)"
+                    "Battery: Unrestricted (Screen-Off Ready)"
                 } else {
-                    "Battery Optimization: Restricted (Tap Button 1 so face-down/pocket works!)"
+                    "Battery: Restricted (Tap Button 1 so Screen-Off works!)"
                 }
-                statusText.text = "ADB Permission Granted!\n$batteryMsg\n\nTap 'Start Volume Skip Service' below."
+                statusText.text = "ADB Permission Granted!\n$batteryMsg\n\nTap 'Start / Restart Volume Skip v3.0' below."
                 startButton.isEnabled = true
             } else {
                 statusText.text = "Missing ADB Permission.\n\nRun this command once via ADB or Shizuku:\n\n" +
@@ -75,12 +75,13 @@ class MainActivity : Activity() {
 
         startButton.setOnClickListener {
             val serviceIntent = Intent(this, VolumeSkipService::class.java)
+            stopService(serviceIntent)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
             } else {
                 startService(serviceIntent)
             }
-            statusText.text = "Service v2.0 (Pocket/WakeLock enabled) is running!\n\nLock your screen, put phone face-down or in pocket, and long-press Volume Up/Down."
+            statusText.text = "Service v3.0 (Screen-Off Lock Fix) is running!\n\nPlay music, lock your screen, and hold Volume Up or Volume Down."
         }
 
         refreshButton.setOnClickListener {

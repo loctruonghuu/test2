@@ -4,15 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioManager
-import android.media.AudioPlaybackConfiguration
 import android.media.session.MediaSessionManager
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.os.VibrationEffect
@@ -25,23 +26,29 @@ class VolumeSkipService : Service() {
 
     private lateinit var audioManager: AudioManager
     private lateinit var mediaSessionManager: MediaSessionManager
-    private lateinit var keyWakeLock: PowerManager.WakeLock
-    private lateinit var playbackWakeLock: PowerManager.WakeLock
-    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var serviceWakeLock: PowerManager.WakeLock
+    private lateinit var handlerThread: HandlerThread
+    private lateinit var bgHandler: Handler
     
     private var isLongPressTriggered = false
     private var currentKeyCode = 0
     private var downEventTime = 0L
-    private val LONG_PRESS_TIMEOUT = 400L
+    private val LONG_PRESS_TIMEOUT = 350L
 
     private val longPressRunnable = Runnable {
         triggerSkipIfMusicActive()
     }
 
-    private val playbackCallback = object : AudioManager.AudioPlaybackCallback() {
-        override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>?) {
-            super.onPlaybackConfigChanged(configs)
-            updatePlaybackWakeLock()
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF,
+                Intent.ACTION_SCREEN_ON,
+                Intent.ACTION_USER_PRESENT -> {
+                    // Re-assert listener registration immediately when screen locks/turns off
+                    registerVolumeKeyListener()
+                }
+            }
         }
     }
 
@@ -53,31 +60,34 @@ class VolumeSkipService : Service() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         mediaSessionManager = getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
         
+        // Dedicated high-priority background thread for key events when screen is off
+        handlerThread = HandlerThread("VolumeSkipKeyThread").apply { start() }
+        bgHandler = Handler(handlerThread.looper)
+
+        // Hold partial wakelock so the CPU never drops hardware key callbacks while screen is locked
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
-        keyWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VolumeSkip::KeyLock").apply {
+        serviceWakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK,
+            "VolumeSkip::ScreenOffListenerLock"
+        ).apply {
             setReferenceCounted(false)
-        }
-        playbackWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VolumeSkip::MusicActiveLock").apply {
-            setReferenceCounted(false)
+            acquire()
         }
 
         startMinimalForeground()
         registerVolumeKeyListener()
-        audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
-        updatePlaybackWakeLock()
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        registerReceiver(screenReceiver, filter)
     }
 
-    private fun updatePlaybackWakeLock() {
-        // Keep a lightweight partial wakelock ONLY while music is actively playing so pocket/face-down never freezes the listener
-        if (audioManager.isMusicActive) {
-            if (!playbackWakeLock.isHeld) {
-                playbackWakeLock.acquire(3 * 60 * 60 * 1000L) // Up to 3 hours per session
-            }
-        } else {
-            if (playbackWakeLock.isHeld) {
-                playbackWakeLock.release()
-            }
-        }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        registerVolumeKeyListener()
+        return START_STICKY
     }
 
     private fun triggerSkipIfMusicActive() {
@@ -113,17 +123,15 @@ class VolumeSkipService : Service() {
                 listenerClass,
                 Handler::class.java
             )
-            setListenerMethod.invoke(mediaSessionManager, proxy, handler)
+            // Null first then re-register on dedicated bgHandler to reclaim priority on screen-off
+            setListenerMethod.invoke(mediaSessionManager, null, null)
+            setListenerMethod.invoke(mediaSessionManager, proxy, bgHandler)
         } catch (e: Exception) {
             e.printStackTrace()
         }
     }
 
     private fun handleVolumeKeyEvent(event: KeyEvent) {
-        if (!keyWakeLock.isHeld) {
-            keyWakeLock.acquire(2000L)
-        }
-
         if (!audioManager.isMusicActive) {
             adjustVolumeNormally(event)
             return
@@ -131,23 +139,24 @@ class VolumeSkipService : Service() {
 
         when (event.action) {
             KeyEvent.ACTION_DOWN -> {
-                if (event.repeatCount == 0) {
+                currentKeyCode = event.keyCode
+                // Note: Android's MediaSessionService only invokes onVolumeKeyLongPress AFTER
+                // the system's internal long-press threshold, OR from repeatCount == 0 depending on OEM.
+                if (event.repeatCount == 0 && (event.flags and KeyEvent.FLAG_LONG_PRESS) == 0) {
                     isLongPressTriggered = false
-                    currentKeyCode = event.keyCode
                     downEventTime = SystemClock.uptimeMillis()
-                    handler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT)
+                    bgHandler.removeCallbacks(longPressRunnable)
+                    bgHandler.postDelayed(longPressRunnable, LONG_PRESS_TIMEOUT)
                 } else if (!isLongPressTriggered) {
-                    val elapsed = SystemClock.uptimeMillis() - downEventTime
-                    if (elapsed >= LONG_PRESS_TIMEOUT || event.repeatCount >= 1 || (event.flags and KeyEvent.FLAG_LONG_PRESS) != 0) {
-                        handler.removeCallbacks(longPressRunnable)
-                        triggerSkipIfMusicActive()
-                    }
+                    // Screen-off OEMs often fire onVolumeKeyLongPress only once repeatCount >= 1 or FLAG_LONG_PRESS is set
+                    bgHandler.removeCallbacks(longPressRunnable)
+                    triggerSkipIfMusicActive()
                 }
             }
             KeyEvent.ACTION_UP -> {
-                handler.removeCallbacks(longPressRunnable)
+                bgHandler.removeCallbacks(longPressRunnable)
                 val elapsed = SystemClock.uptimeMillis() - downEventTime
-                if (!isLongPressTriggered && elapsed >= LONG_PRESS_TIMEOUT) {
+                if (!isLongPressTriggered && elapsed >= LONG_PRESS_TIMEOUT && downEventTime > 0L) {
                     triggerSkipIfMusicActive()
                 } else if (!isLongPressTriggered) {
                     val direction = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
@@ -158,13 +167,11 @@ class VolumeSkipService : Service() {
                     audioManager.adjustSuggestedStreamVolume(
                         direction,
                         AudioManager.STREAM_MUSIC,
-                        AudioManager.FLAG_SHOW_UI
+                        0
                     )
                 }
                 isLongPressTriggered = false
-                if (keyWakeLock.isHeld) {
-                    keyWakeLock.release()
-                }
+                downEventTime = 0L
             }
         }
     }
@@ -179,15 +186,21 @@ class VolumeSkipService : Service() {
             audioManager.adjustSuggestedStreamVolume(
                 direction,
                 AudioManager.USE_DEFAULT_STREAM_TYPE,
-                AudioManager.FLAG_SHOW_UI
+                0
             )
         }
     }
 
     private fun dispatchMediaKey(keyCode: Int) {
         val eventTime = SystemClock.uptimeMillis()
-        val downEvent = KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0)
-        val upEvent = KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0)
+        val downEvent = KeyEvent(
+            eventTime, eventTime, KeyEvent.ACTION_DOWN, keyCode, 0, 0,
+            -1, 0, KeyEvent.FLAG_FROM_SYSTEM
+        )
+        val upEvent = KeyEvent(
+            eventTime, eventTime, KeyEvent.ACTION_UP, keyCode, 0, 0,
+            -1, 0, KeyEvent.FLAG_FROM_SYSTEM
+        )
         audioManager.dispatchMediaKeyEvent(downEvent)
         audioManager.dispatchMediaKeyEvent(upEvent)
     }
@@ -195,10 +208,10 @@ class VolumeSkipService : Service() {
     private fun vibrateTick() {
         val vibrator = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createOneShot(40, VibrationEffect.DEFAULT_AMPLITUDE))
+            vibrator.vibrate(VibrationEffect.createOneShot(50, VibrationEffect.DEFAULT_AMPLITUDE))
         } else {
             @Suppress("DEPRECATION")
-            vibrator.vibrate(40)
+            vibrator.vibrate(50)
         }
     }
 
@@ -216,14 +229,14 @@ class VolumeSkipService : Service() {
 
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
-                .setContentTitle("Volume Skip v2.0 Active")
-                .setContentText("Pocket-ready long-press volume skip")
+                .setContentTitle("Volume Skip v3.0 Active")
+                .setContentText("Screen-off & lockscreen volume skip active")
                 .setSmallIcon(android.R.drawable.ic_media_next)
                 .build()
         } else {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
-                .setContentTitle("Volume Skip v2.0 Active")
+                .setContentTitle("Volume Skip v3.0 Active")
                 .setSmallIcon(android.R.drawable.ic_media_next)
                 .build()
         }
@@ -233,9 +246,11 @@ class VolumeSkipService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
-        audioManager.unregisterAudioPlaybackCallback(playbackCallback)
-        if (keyWakeLock.isHeld) keyWakeLock.release()
-        if (playbackWakeLock.isHeld) playbackWakeLock.release()
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {}
+        if (serviceWakeLock.isHeld) serviceWakeLock.release()
+        handlerThread.quitSafely()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
