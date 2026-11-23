@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Liquid Search</string>
+    <string name="widget_name">Liquid Glass Search Bar</string>
+    <string name="search_hint">Search apps, contacts, files, web…</string>
+</resources>
